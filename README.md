@@ -265,7 +265,7 @@ qwenpaw plugin info meeting-todo-sync
 
 ## 兼容性与验证范围
 
-- 目标环境：QwenPaw **2.3.1**（插件 SDK **1.2.0**，`qwenpaw_version: >=2.3.1, <3.0.0`）。仅使用公共 SDK：`qwenpaw.plugins`（`PluginContext`）、`tools`、`commands`、`messages`、`apps`、`storage`、`logging`、`models`；无任何宿主内部导入。
+- 目标环境：QwenPaw **2.3.1**（插件 SDK **1.2.0**，`qwenpaw_version: >=2.3.1, <2.999.999`）。仅使用公共 SDK：`qwenpaw.plugins`（`PluginContext`）、`tools`、`commands`、`messages`、`apps`、`storage`、`logging`、`models`；无任何宿主内部导入。
 - 实测环境：**Windows 11 + Python 3.12 + QwenPaw 2.3.1**，包括：
   - 官方静态检查与运行时检查：`python -X utf8 -m qwenpaw.plugins.check ./meeting-todo-sync --runtime` → `ok: true`、无发现项、`load/activation/cleanup: passed`；
   - 官方 `PluginTestHost` 集成测试：9 项全部通过（工具、斜杠命令、PawApp 路由、导出、重载保留数据、卸载干净、工作区隔离、手动修改后再导入的差异处理、路由输入校验）；

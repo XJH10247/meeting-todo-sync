@@ -82,7 +82,7 @@ Console (PawApp) routes under `/api/meeting-todo-sync`: `GET /state`, `POST /ext
 
 ## Compatibility & verification
 
-- Target: QwenPaw **2.3.1**, plugin SDK **1.2.0** (`qwenpaw_version: >=2.3.1, <3.0.0`). Public SDK imports only.
+- Target: QwenPaw **2.3.1**, plugin SDK **1.2.0** (`qwenpaw_version: >=2.3.1, <2.999.999`). Public SDK imports only.
 - Verified on **Windows 11 + Python 3.12 + QwenPaw 2.3.1**:
   - official checker `python -X utf8 -m qwenpaw.plugins.check ./meeting-todo-sync --runtime` → `ok: true`, `load/activation/cleanup: passed`;
   - 9 runtime integration tests against the official `PluginTestHost` (tools, slash command, PawApp routes, exports, reload keeps data, clean unload, workspace isolation, re-import after manual edits, route input validation);
