@@ -1,0 +1,78 @@
+{
+  "id": "meeting-todo-sync",
+  "name": "会后待办协同助手",
+  "version": "1.0.0",
+  "type": "app",
+  "description": "从会议纪要中提取待办事项（事项、负责人、截止时间、优先级），先预览差异、经确认后再幂等同步到工作区待办库；纪要改版只更新变更项，支持查询、状态更新与 Markdown / ICS / CSV / JSON 导出，并在控制台提供可视化的待办面板。",
+  "description_i18n": {
+    "zh-CN": "从会议纪要中提取待办事项（事项、负责人、截止时间、优先级），先预览差异、经确认后再幂等同步到工作区待办库；纪要改版只更新变更项，支持查询、状态更新与 Markdown / ICS / CSV / JSON 导出，并在控制台提供可视化的待办面板。",
+    "en-US": "Extract action items (task, owner, due date, priority) from meeting notes, preview the diff, then confirm to sync idempotently into a workspace todo store. Revised notes update only what changed. Includes a /todos slash command, a console board, and Markdown/ICS/CSV/JSON export."
+  },
+  "author": "XJH10247",
+  "license": "Apache-2.0",
+  "entry": {
+    "backend": "main.py",
+    "frontend": "ui/index.js"
+  },
+  "sdk": {
+    "version": "1.2.0",
+    "capabilities": [
+      "tools",
+      "commands",
+      "apps",
+      "storage",
+      "logging",
+      "models"
+    ]
+  },
+  "dependencies": [],
+  "qwenpaw_version": {
+    "min": "2.3.1",
+    "max": "3.0.0"
+  },
+  "min_version": "2.3.1",
+  "meta": {
+    "pawapp": {
+      "icon": "✅",
+      "category": "productivity",
+      "entry_page": "/apps/meeting-todo-sync",
+      "launch_scope": "page"
+    },
+    "permissions": {
+      "storage": true
+    },
+    "settings": [],
+    "tools": [
+      {
+        "name": "meeting_todo_preview",
+        "description": "从会议纪要提取待办并与现有待办比对，生成待确认的同步草稿（只预览、不写入）",
+        "icon": "📝"
+      },
+      {
+        "name": "meeting_todo_confirm",
+        "description": "确认并写入待办同步草稿（幂等，重复确认不会重复写入）",
+        "icon": "✅"
+      },
+      {
+        "name": "meeting_todo_list",
+        "description": "查询工作区待办清单，支持按状态、负责人、会议、关键词和截止日期过滤",
+        "icon": "📋"
+      },
+      {
+        "name": "meeting_todo_update",
+        "description": "更新单条待办的状态、截止日期、优先级或负责人",
+        "icon": "✏️"
+      },
+      {
+        "name": "meeting_todo_export",
+        "description": "导出待办为 Markdown / ICS / CSV / JSON 文件",
+        "icon": "📤"
+      },
+      {
+        "name": "meeting_todo_history",
+        "description": "查看最近的同步与变更记录",
+        "icon": "🕘"
+      }
+    ]
+  }
+}
