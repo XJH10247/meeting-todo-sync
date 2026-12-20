@@ -41,7 +41,7 @@
 qwenpaw plugin install /path/to/meeting-todo-sync
 
 # 方式二：从 ZIP 的 URL 安装（适用于 AgentScope Platform 插件市场提供的下载地址/自建静态地址）
-qwenpaw plugin install https://example.com/meeting-todo-sync-1.0.0.zip
+qwenpaw plugin install https://example.com/meeting-todo-sync-1.1.0.zip
 
 # 查看与启用
 qwenpaw plugin list

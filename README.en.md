@@ -31,7 +31,7 @@ Requirement: **QwenPaw ≥ 2.3.1** (SDK 1.2.0).
 
 ```bash
 qwenpaw plugin install /path/to/meeting-todo-sync        # from a directory
-qwenpaw plugin install /path/to/meeting-todo-sync-1.0.0.zip  # or from a ZIP
+qwenpaw plugin install /path/to/meeting-todo-sync-1.1.0.zip  # or from a ZIP
 qwenpaw plugin list
 ```
 
