@@ -932,9 +932,15 @@ def _resolve_base_date(lines: list, meeting_date, today) -> tuple[date, str]:
             parsed = parse_iso_flexible(match.group(1))
             if parsed:
                 return parsed, "notes"
-    # A bare leading date ("2026-12-16 产品周会") is accepted, but a date
-    # mentioned inside a task sentence is not a meeting date.
+    # A date in the title heading ("# 产品周会 2026-12-16") or a bare leading
+    # date ("2026-12-16 产品周会") is accepted, but a date mentioned inside a
+    # task sentence is not a meeting date.
     for line in lines[:6]:
+        heading = _HEADING_RE.match(line)
+        if heading:
+            parsed = parse_iso_flexible(heading.group(2))
+            if parsed:
+                return parsed, "notes"
         match = _LEADING_DATE_RE.match(line)
         if match:
             parsed = parse_iso_flexible(match.group(1))

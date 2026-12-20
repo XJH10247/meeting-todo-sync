@@ -1,7 +1,7 @@
 {
   "id": "meeting-todo-sync",
   "name": "会后待办协同助手",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "app",
   "description": "从会议纪要中提取待办事项（事项、负责人、截止时间、优先级），先预览差异、经确认后再幂等同步到工作区待办库；纪要改版只更新变更项，支持查询、状态更新与 Markdown / ICS / CSV / JSON 导出，并在控制台提供可视化的待办面板。",
   "description_i18n": {

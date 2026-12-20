@@ -157,9 +157,14 @@ def render_preview_report(
             lines.append(f"- {entry['todo_id']}「{entry['title']}」")
         lines.append("")
     if missing:
-        lines.append(f"### 本次纪要未出现（保留原任务，不删除）（{len(missing)}）")
+        lines.append(f"### 本次纪要未出现（默认保留，可确认取消）（{len(missing)}）")
         for entry in missing:
             lines.append(f"- {entry['todo_id']}「{entry['title']}」")
+        lines.append(
+            "如确认这些待办已被取消：确认草稿时传入 cancel_missing=true"
+            "（控制台勾选「同时取消本次纪要中未出现的待办」，或 `/todos confirm --cancel-missing`）"
+            "即可将它们标记为已取消；不传则保留原任务。",
+        )
         lines.append("")
 
     if draft_id:
@@ -179,9 +184,14 @@ def render_confirm_report(result: dict, *, repeated: bool = False) -> str:
         lines.append(f"- 草稿 {result.get('draft_id', '')} 此前已确认同步，本次未重复写入")
     new_items = result.get("new") or []
     updated = result.get("updated") or []
+    cancelled = result.get("cancelled") or []
     unchanged = result.get("unchanged") or []
     missing = result.get("missing") or []
-    lines.append(f"- 新增 {len(new_items)} 条｜更新 {len(updated)} 条｜无变化 {len(unchanged)} 条｜未出现保留 {len(missing)} 条")
+    summary = [f"新增 {len(new_items)} 条", f"更新 {len(updated)} 条"]
+    if cancelled:
+        summary.append(f"取消 {len(cancelled)} 条")
+    summary += [f"无变化 {len(unchanged)} 条", f"未出现保留 {len(missing)} 条"]
+    lines.append("- " + "｜".join(summary))
 
     if new_items:
         lines.append("")
@@ -201,6 +211,11 @@ def render_confirm_report(result: dict, *, repeated: bool = False) -> str:
         for update in updated:
             lines.append(f"- {update['todo_id']}「{update['title']}」")
             lines.extend("  " + line for line in _change_lines(update))
+    if cancelled:
+        lines.append("")
+        lines.append("### 已取消的待办（本次纪要未出现，经确认取消）")
+        for entry in cancelled:
+            lines.append(f"- {entry['todo_id']}「{entry['title']}」")
     if missing:
         lines.append("")
         lines.append("### 保留的历史待办（本次纪要未出现）")
@@ -267,10 +282,16 @@ def render_history_report(state: dict, limit: int = 10) -> str:
         at = entry.get("at", "")
         seq = entry.get("seq", "")
         if action == "sync_applied":
+            parts = [f"新增 {entry.get('new', 0)}", f"更新 {entry.get('updated', 0)}"]
+            if entry.get("cancelled"):
+                parts.append(f"取消 {entry['cancelled']}")
+            parts += [
+                f"无变化 {entry.get('unchanged', 0)}",
+                f"未出现保留 {entry.get('missing_kept', 0)}",
+            ]
             detail = (
                 f"「{entry.get('meeting_title') or entry.get('meeting_id', '')}」"
-                f"（{entry.get('draft_id', '')}）：新增 {entry.get('new', 0)}｜更新 {entry.get('updated', 0)}｜"
-                f"无变化 {entry.get('unchanged', 0)}｜未出现保留 {entry.get('missing_kept', 0)}"
+                f"（{entry.get('draft_id', '')}）：" + "｜".join(parts)
             )
         elif action == "todo_updated":
             parts = []

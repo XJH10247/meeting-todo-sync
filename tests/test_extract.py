@@ -293,6 +293,16 @@ class ParserEdgeCaseTest(unittest.TestCase):
         )
 
 
+class TitleDateTest(unittest.TestCase):
+    def test_date_in_title_heading_sets_base_date(self):
+        notes = "# 产品周会 2026-12-16\n- 完成登录页联调 截止明天\n"
+        result = extract_items(notes, today=date(2026, 12, 18))
+        self.assertEqual(result.meeting_title, "产品周会 2026-12-16")
+        self.assertEqual(result.base_date, "2026-12-16")
+        self.assertEqual(result.base_date_source, "notes")
+        self.assertEqual(result.items[0].due_date, "2026-12-17")
+
+
 def _has_action_cue_for_test(text):
     from extract import _has_action_cue
 

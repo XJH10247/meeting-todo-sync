@@ -41,7 +41,7 @@ _HELP_TEXT = """## /todos 命令帮助
 
 - `/todos` 查看待处理待办
 - `/todos list [open|done|cancelled|all]` 按状态查看
-- `/todos confirm [D-编号]` 确认最近的同步草稿并写入
+- `/todos confirm [D-编号] [--cancel-missing]` 确认最近的同步草稿并写入；加 `--cancel-missing` 时把本次纪要中未出现的待办一并取消（默认保留）
 - `/todos discard [D-编号]` 丢弃同步草稿
 - `/todos complete T-编号` / `reopen T-编号` / `cancel T-编号` 更新状态
 - `/todos export [md|ics|csv|json] [all]` 导出待办文件
@@ -66,6 +66,10 @@ _CONFIRM_SCHEMA = {
     "type": "object",
     "properties": {
         "draft_id": {"type": "string", "description": "可选：草稿编号（如 D-1）；不填则确认最近一份待确认草稿"},
+        "cancel_missing": {
+            "type": "boolean",
+            "description": "可选：为 true 时把本次纪要中未出现（missing）的待办一并标记为已取消；默认 false 表示保留原任务。仅在用户明确表示这些待办已取消时传 true。",
+        },
     },
     "additionalProperties": False,
 }
@@ -150,13 +154,22 @@ class Plugin:
 
     async def _tool_confirm(self, call: ToolContext, arguments: dict) -> ToolResult:
         try:
-            outcome = await self._service.confirm(call.workspace_id, arguments.get("draft_id") or None)
+            outcome = await self._service.confirm(
+                call.workspace_id,
+                arguments.get("draft_id") or None,
+                cancel_missing=bool(arguments.get("cancel_missing", False)),
+            )
         except Exception as exc:
             call.logger.exception("meeting_todo_confirm failed")
             return ToolResult.text(f"确认同步失败：{exc}", is_error=True)
         call.logger.info(
             "meeting_todo_confirm",
-            fields={"ok": outcome.ok, "draft_id": outcome.draft_id, "repeated": outcome.repeated},
+            fields={
+                "ok": outcome.ok,
+                "draft_id": outcome.draft_id,
+                "repeated": outcome.repeated,
+                "cancel_missing": bool(arguments.get("cancel_missing", False)),
+            },
         )
         return ToolResult.text(outcome.report, is_error=not outcome.ok)
 
@@ -269,7 +282,15 @@ class Plugin:
                 outcome = await self._service.list_todos(ws, status="all")
                 report = outcome.report
             elif sub == "confirm":
-                outcome = await self._service.confirm(ws, rest[0] if rest else None)
+                cancel_flag = False
+                ref = None
+                for token in rest:
+                    low = token.lower()
+                    if low in ("--cancel-missing", "cancel-missing", "--cancel_missing"):
+                        cancel_flag = True
+                    elif ref is None:
+                        ref = token
+                outcome = await self._service.confirm(ws, ref, cancel_missing=cancel_flag)
                 report = outcome.report
             elif sub == "discard":
                 outcome = await self._service.discard(ws, rest[0] if rest else None)
@@ -379,6 +400,7 @@ class Plugin:
                 "meeting_id": outcome.meeting_id,
                 "meeting_title": outcome.meeting_title,
                 "item_count": outcome.item_count,
+                "missing_count": outcome.missing_count,
                 "duplicate": outcome.duplicate,
                 "extractor": outcome.extractor,
             }
@@ -393,7 +415,12 @@ class Plugin:
                 draft_ref = _draft_field(payload) if isinstance(payload, dict) else None
             except ValueError as exc:
                 return _bad(str(exc))
-            outcome = await self._service.confirm(context.workspace_id, draft_ref)
+            raw_cancel = payload.get("cancel_missing", False) if isinstance(payload, dict) else False
+            if not isinstance(raw_cancel, bool):
+                return _bad("字段 cancel_missing 应为布尔值")
+            outcome = await self._service.confirm(
+                context.workspace_id, draft_ref, cancel_missing=raw_cancel,
+            )
             if not outcome.ok:
                 return _bad(outcome.error or outcome.report)
             return {
@@ -491,7 +518,8 @@ class Plugin:
                 description=(
                     "从会议纪要中提取待办事项（标题、负责人、截止日期、优先级），并与当前工作区的待办比对，"
                     "生成一份待确认的同步草稿（只预览，不写入）。当用户提供会议纪要并要求整理待办、同步待办或更新会议待办时使用。"
-                    "返回新增/更新/无变化清单与 draft_id。必须先把差异展示给用户，经用户确认后再调用 meeting_todo_confirm 写入。"
+                    "返回新增/更新/无变化/本次纪要未出现（默认保留，可确认取消）清单与 draft_id。"
+                    "必须先把差异展示给用户，经用户确认后再调用 meeting_todo_confirm 写入。"
                 ),
                 icon="📝",
                 handler=self._tool_preview,
@@ -505,6 +533,8 @@ class Plugin:
                 description=(
                     "确认并写入待办同步草稿（默认最近一份待确认草稿，也可指定 draft_id）：新增待办，并只更新发生变化的字段（如截止日期）。"
                     "幂等：同一草稿重复确认不会重复写入；纪要内容未变时不会产生重复待办。仅在用户确认预览结果后调用。"
+                    "cancel_missing=true 时把本次纪要中未出现的待办一并标记为已取消（仅当用户明确说这些待办已取消/删除时使用）；默认 false 保留原任务。"
+                    "已完成的待办不会被改回未完成。"
                 ),
                 icon="✅",
                 handler=self._tool_confirm,

@@ -43,6 +43,7 @@ class PreviewOutcome:
     extractor: str = ""
     item_count: int = 0
     duplicate: bool = False
+    missing_count: int = 0
     changes: dict = field(default_factory=dict)
 
 
@@ -183,19 +184,20 @@ class TodoService:
 
             title_value = ((meeting_title or "").strip() or extraction.meeting_title or "未命名会议")[:120]
             explicit_id = (meeting_id or "").strip()[:80] or None
-            resolved_id = store.derive_meeting_id(title_value, explicit_id)
             stored_date = ""
             if extraction.base_date_source != "today":
                 stored_date = extraction.base_date
+            resolved_id = store.resolve_meeting_id(state, title_value, explicit_id, stored_date)
 
             digest = store.source_hash(text)
             meeting = state["meetings"].get(resolved_id)
             duplicate_source = bool(meeting and meeting.get("last_source_hash") == digest)
             changes = store.compute_changes(state, resolved_id, items)
+            draft_needed = store.needs_draft(changes)
 
             draft_id = None
             created = False
-            if duplicate_source and not store.has_changes(changes):
+            if duplicate_source and not draft_needed:
                 # Identical notes and nothing diverged: strict no-op, no draft.
                 report = exporters.render_preview_report(
                     title_value, resolved_id, extraction.base_date, extractor,
@@ -213,7 +215,7 @@ class TodoService:
                 # fall through so the user can review and re-apply the diff.
                 notes_list.append("纪要内容与上次同步版本一致，但待办库已有后续修改，以下为重新比对后的变更")
 
-            if store.has_changes(changes):
+            if draft_needed:
                 draft = store.create_draft(
                     state,
                     meeting_id=resolved_id,
@@ -238,11 +240,18 @@ class TodoService:
                 meeting_title=title_value, base_date=extraction.base_date,
                 draft_id=draft_id, created=created, extractor=extractor,
                 item_count=len(items), duplicate=False, changes=changes,
+                missing_count=len(changes.get("missing") or []),
             )
 
     # -- confirm / discard ---------------------------------------------------
 
-    async def confirm(self, workspace_id: str, draft_id: str | None = None) -> ConfirmOutcome:
+    async def confirm(
+        self,
+        workspace_id: str,
+        draft_id: str | None = None,
+        *,
+        cancel_missing: bool = False,
+    ) -> ConfirmOutcome:
         async with self.lock(workspace_id):
             state = await self._load(workspace_id)
             draft = store.find_draft(state, draft_id) if draft_id else store.latest_pending_draft(state)
@@ -270,7 +279,7 @@ class TodoService:
                 )
                 return ConfirmOutcome(ok=False, draft_id=draft["id"], error=message, report=message)
             try:
-                result = store.apply_draft(state, draft)
+                result = store.apply_draft(state, draft, cancel_missing=cancel_missing)
             except store.StateError as exc:
                 return ConfirmOutcome(ok=False, draft_id=draft["id"], error=str(exc), report=str(exc))
             await self._save(workspace_id, state)

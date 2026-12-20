@@ -313,6 +313,139 @@ class CaseTwoConsoleRoutes(RuntimeBase):
         self.assertEqual(response.status, 200)
         self.assertEqual(len(response.json()["result"]["new"]), 3)
 
+    async def test_cancel_missing_flow(self):
+        base = "/api/meeting-todo-sync"
+        drop_notes = (
+            "# 产品周会\n日期：2026-12-16\n\n## 待办事项\n"
+            "- [ ] 张三：完成登录页联调，截止 12月25日（高优先级）\n"
+            "- [ ] 李四 负责整理测试报告，2026-12-20 前\n"
+        )
+        # 1) Default confirm keeps the missing todo.
+        ws = "case2e"
+        await self.host.request("POST", base + "/extract", workspace_id=ws, json={"notes": NOTES_V1, "meeting_id": "weekly"})
+        await self.host.request("POST", base + "/confirm", workspace_id=ws, json={})
+        response = await self.host.request("POST", base + "/extract", workspace_id=ws, json={"notes": drop_notes, "meeting_id": "weekly"})
+        payload = response.json()
+        self.assertTrue(payload["created"])  # a missing-only revision still stages a draft
+        self.assertEqual(payload["missing_count"], 1)
+        self.assertEqual(payload["draft_id"], "D-2")
+        response = await self.host.request("POST", base + "/confirm", workspace_id=ws, json={"draft_id": "D-2"})
+        result = response.json()["result"]
+        self.assertEqual(result["cancelled"], [])
+        self.assertEqual([m["todo_id"] for m in result["missing"]], ["T-3"])
+        snapshot = (await self.host.request("GET", base + "/state", workspace_id=ws)).json()
+        statuses = {t["id"]: t["status"] for t in snapshot["todos"]}
+        self.assertEqual(statuses["T-3"], "open")
+
+        # 2) cancel_missing=True cancels the missing todo via the route.
+        ws = "case2f"
+        await self.host.request("POST", base + "/extract", workspace_id=ws, json={"notes": NOTES_V1, "meeting_id": "weekly"})
+        await self.host.request("POST", base + "/confirm", workspace_id=ws, json={})
+        await self.host.request("POST", base + "/extract", workspace_id=ws, json={"notes": drop_notes, "meeting_id": "weekly"})
+        response = await self.host.request("POST", base + "/confirm", workspace_id=ws, json={"draft_id": "D-2", "cancel_missing": True})
+        self.assertEqual(response.status, 200)
+        result = response.json()["result"]
+        self.assertEqual([c["todo_id"] for c in result["cancelled"]], ["T-3"])
+        self.assertEqual(result["missing"], [])
+        self.assertIn("取消 1 条", response.json()["report"])
+        self.assertIn("已取消的待办", response.json()["report"])
+        snapshot = (await self.host.request("GET", base + "/state", workspace_id=ws)).json()
+        statuses = {t["id"]: t["status"] for t in snapshot["todos"]}
+        self.assertEqual(statuses["T-3"], "cancelled")
+        # Repeated confirm stays idempotent and reports the stored result.
+        response = await self.host.request("POST", base + "/confirm", workspace_id=ws, json={"draft_id": "D-2", "cancel_missing": True})
+        self.assertTrue(response.json()["repeated"])
+        snapshot = (await self.host.request("GET", base + "/state", workspace_id=ws)).json()
+        self.assertEqual(len(snapshot["todos"]), 3)
+        # A non-boolean flag is rejected cleanly.
+        response = await self.host.request("POST", base + "/confirm", workspace_id=ws, json={"draft_id": "D-2", "cancel_missing": "yes"})
+        self.assertEqual(response.status, 400)
+
+        # 3) Tool and slash-command paths.
+        ws = "case2g"
+        await self.tool("meeting_todo_preview", {"notes": NOTES_V1, "meeting_id": "weekly"}, workspace_id=ws)
+        await self.tool("meeting_todo_confirm", {}, workspace_id=ws)
+        await self.tool("meeting_todo_preview", {"notes": drop_notes, "meeting_id": "weekly"}, workspace_id=ws)
+        result, text = await self.tool("meeting_todo_confirm", {"cancel_missing": True}, workspace_id=ws)
+        self.assertFalse(result.is_error)
+        self.assertIn("取消 1 条", text)
+        self.assertIn("T-3「更新部署文档」", text)
+        _, listing = await self.tool("meeting_todo_list", {"status": "cancelled"}, workspace_id=ws)
+        self.assertIn("T-3", listing)
+
+        ws = "case2h"
+        await self.tool("meeting_todo_preview", {"notes": NOTES_V1, "meeting_id": "weekly"}, workspace_id=ws)
+        await self.tool("meeting_todo_confirm", {}, workspace_id=ws)
+        await self.tool("meeting_todo_preview", {"notes": drop_notes, "meeting_id": "weekly"}, workspace_id=ws)
+        message = await self.host.call_command("/todos confirm D-2 --cancel-missing", workspace_id=ws)
+        self.assertIn("取消 1 条", message.content[0].text)
+        message = await self.host.call_command("/todos list cancelled", workspace_id=ws)
+        self.assertIn("T-3", message.content[0].text)
+
+    async def test_done_todo_is_not_reopened_by_revision(self):
+        base = "/api/meeting-todo-sync"
+        ws = "case2j"
+        await self.host.request("POST", base + "/extract", workspace_id=ws, json={"notes": NOTES_V1, "meeting_id": "weekly"})
+        await self.host.request("POST", base + "/confirm", workspace_id=ws, json={})
+        await self.host.request("POST", base + "/todos/T-1", workspace_id=ws, json={"status": "done"})
+        # Revision: T-1 deadline changes, T-2 kept, T-3 dropped from the notes.
+        revised = (
+            "# 产品周会\n日期：2026-12-16\n\n## 待办事项\n"
+            "- [ ] 张三：完成登录页联调，截止 12月28日（高优先级）\n"
+            "- [ ] 李四 负责整理测试报告，2026-12-20 前\n"
+        )
+        response = await self.host.request("POST", base + "/extract", workspace_id=ws, json={"notes": revised, "meeting_id": "weekly"})
+        payload = response.json()
+        self.assertTrue(payload["created"])
+        snapshot = (await self.host.request("GET", base + "/state", workspace_id=ws)).json()
+        changes = snapshot["pending_draft"]["changes_preview"]
+        self.assertEqual(len(changes["updated"]), 1)
+        self.assertEqual(changes["updated"][0]["changes"], {"due_date": {"from": "2026-12-25", "to": "2026-12-28"}})
+        self.assertEqual(sorted(m["todo_id"] for m in changes["missing"]), ["T-3"])  # done T-1 is not "missing"
+        await self.host.request("POST", base + "/confirm", workspace_id=ws, json={"draft_id": payload["draft_id"]})
+        snapshot = (await self.host.request("GET", base + "/state", workspace_id=ws)).json()
+        by_id = {t["id"]: t for t in snapshot["todos"]}
+        self.assertEqual(by_id["T-1"]["status"], "done")
+        self.assertEqual(by_id["T-1"]["due_date"], "2026-12-28")
+        self.assertEqual(by_id["T-2"]["status"], "open")
+        self.assertEqual(by_id["T-3"]["status"], "open")
+
+    async def test_same_title_different_dates_are_separate_meetings(self):
+        base = "/api/meeting-todo-sync"
+        ws = "case2k"
+        week1 = "# 产品周会\n日期：2026-12-16\n\n## 待办\n- [ ] 完成登录页联调 截止 12月25日\n"
+        week2 = "# 产品周会\n日期：2026-12-23\n\n## 待办\n- [ ] 整理测试报告 截止 12月30日\n"
+        await self.host.request("POST", base + "/extract", workspace_id=ws, json={"notes": week1})
+        await self.host.request("POST", base + "/confirm", workspace_id=ws, json={})
+        response = await self.host.request("POST", base + "/extract", workspace_id=ws, json={"notes": week2})
+        payload = response.json()
+        self.assertTrue(payload["created"])
+        snapshot = (await self.host.request("GET", base + "/state", workspace_id=ws)).json()
+        changes = snapshot["pending_draft"]["changes_preview"]
+        self.assertEqual([item["title"] for item in changes["new"]], ["整理测试报告"])
+        self.assertEqual(changes["missing"], [])
+        await self.host.request("POST", base + "/confirm", workspace_id=ws, json={"draft_id": payload["draft_id"]})
+        snapshot = (await self.host.request("GET", base + "/state", workspace_id=ws)).json()
+        self.assertEqual(len(snapshot["todos"]), 2)
+        self.assertEqual(len(snapshot["meetings"]), 2)
+        self.assertEqual(len({t["meeting_id"] for t in snapshot["todos"]}), 2)
+        # A revision of week 2 (same title + date) still maps to the week-2 meeting.
+        week2_rev = "# 产品周会\n日期：2026-12-23\n\n## 待办\n- [ ] 整理测试报告 截止 12月31日\n"
+        response = await self.host.request("POST", base + "/extract", workspace_id=ws, json={"notes": week2_rev})
+        snapshot = (await self.host.request("GET", base + "/state", workspace_id=ws)).json()
+        changes = snapshot["pending_draft"]["changes_preview"]
+        self.assertEqual(len(changes["updated"]), 1)
+        self.assertEqual(changes["updated"][0]["changes"], {"due_date": {"from": "2026-12-30", "to": "2026-12-31"}})
+        self.assertEqual(changes["missing"], [])
+
+    async def test_title_with_date_resolves_relative_dates(self):
+        ws = "case2l"
+        notes = "# 产品周会 2026-12-16\n\n## 待办\n- 完成联调 截止明天\n"
+        result, text = await self.tool("meeting_todo_preview", {"notes": notes}, workspace_id=ws)
+        self.assertFalse(result.is_error)
+        self.assertIn("基准日期：2026-12-16", text)
+        self.assertIn("2026-12-17", text)
+
 
 class CaseThreeCommandAndTools(RuntimeBase):
     async def test_case3_slash_commands(self):

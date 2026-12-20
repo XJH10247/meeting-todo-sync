@@ -20,7 +20,7 @@ def make_items(*entries):
 def preview_and_apply(state, meeting_id, title, items):
     changes = store.compute_changes(state, meeting_id, items)
     draft = None
-    if store.has_changes(changes):
+    if store.needs_draft(changes):
         draft = store.create_draft(
             state, meeting_id=meeting_id, meeting_title=title, meeting_date="2026-12-16",
             source_hash_value=store.source_hash(json.dumps(items, sort_keys=True, ensure_ascii=False)),
@@ -365,6 +365,213 @@ class ExporterTest(unittest.TestCase):
         self.assertIn("已逾期", listing)
         history = exporters.render_history_report(self.state)
         self.assertIn("同步写入", history)
+
+
+class CancelMissingTest(unittest.TestCase):
+    def _state_with_two(self):
+        state = store.new_state()
+        items = make_items(
+            {"title": "任务一", "owner": "张三", "due_date": "2026-12-20"},
+            {"title": "任务二", "owner": "李四", "due_date": "2026-12-21"},
+        )
+        _, draft = preview_and_apply(state, "m1", "会议", items)
+        store.apply_draft(state, draft)
+        return state, items
+
+    def test_missing_only_revision_stages_a_draft(self):
+        state, items = self._state_with_two()
+        revised = items[:1]
+        changes = store.compute_changes(state, "m1", revised)
+        self.assertFalse(store.has_changes(changes))
+        self.assertEqual([m["todo_id"] for m in changes["missing"]], ["T-2"])
+        self.assertTrue(store.needs_draft(changes))
+        _, draft = preview_and_apply(state, "m1", "会议", revised)
+        self.assertIsNotNone(draft)
+        self.assertEqual(draft["changes_preview"]["missing"], changes["missing"])
+
+    def test_default_confirm_keeps_missing(self):
+        state, items = self._state_with_two()
+        _, draft = preview_and_apply(state, "m1", "会议", items[:1])
+        result = store.apply_draft(state, draft)
+        self.assertEqual(result["cancelled"], [])
+        self.assertEqual([m["todo_id"] for m in result["missing"]], ["T-2"])
+        self.assertEqual(state["todos"]["T-2"]["status"], "open")
+        self.assertEqual(state["audit"][-1]["missing_kept"], 1)
+        self.assertEqual(state["audit"][-1]["cancelled"], 0)
+
+    def test_cancel_missing_marks_todo_cancelled(self):
+        state, items = self._state_with_two()
+        _, draft = preview_and_apply(state, "m1", "会议", items[:1])
+        result = store.apply_draft(state, draft, cancel_missing=True)
+        self.assertEqual(result["missing"], [])
+        self.assertEqual([c["todo_id"] for c in result["cancelled"]], ["T-2"])
+        self.assertEqual(result["cancelled"][0]["changes"], {"status": {"from": "open", "to": "cancelled"}})
+        todo = state["todos"]["T-2"]
+        self.assertEqual(todo["status"], "cancelled")
+        self.assertEqual(todo["history"][-1]["changes"], {"status": {"from": "open", "to": "cancelled"}})
+        self.assertIn("经确认取消", todo["history"][-1]["note"])
+        audit = state["audit"][-1]
+        self.assertEqual((audit["cancelled"], audit["missing_kept"], audit["new"], audit["updated"]), (1, 0, 0, 0))
+        # Cancelled todos no longer show up as missing or trigger a draft.
+        again = store.compute_changes(state, "m1", items[:1])
+        self.assertEqual(again["missing"], [])
+        self.assertFalse(store.needs_draft(again))
+
+    def test_cancel_missing_combined_with_updates_and_done_todos(self):
+        state = store.new_state()
+        items = make_items(
+            {"title": "任务一", "owner": "张三", "due_date": "2026-12-20"},
+            {"title": "任务二", "owner": "李四", "due_date": "2026-12-21"},
+            {"title": "任务三", "owner": "王五", "due_date": "2026-12-22"},
+        )
+        _, draft = preview_and_apply(state, "m1", "会议", items)
+        store.apply_draft(state, draft)
+        store.update_todo(state, "T-3", status="done")
+        revised = make_items(
+            {"title": "任务一", "owner": "张三", "due_date": "2026-12-28"},
+        )
+        _, draft2 = preview_and_apply(state, "m1", "会议", revised)
+        # T-3 is done, so it is neither "missing" nor cancelled.
+        self.assertEqual([m["todo_id"] for m in draft2["changes_preview"]["missing"]], ["T-2"])
+        result = store.apply_draft(state, draft2, cancel_missing=True)
+        self.assertEqual(len(result["updated"]), 1)
+        self.assertEqual(result["updated"][0]["changes"], {"due_date": {"from": "2026-12-20", "to": "2026-12-28"}})
+        self.assertEqual([c["todo_id"] for c in result["cancelled"]], ["T-2"])
+        self.assertEqual(state["todos"]["T-1"]["due_date"], "2026-12-28")
+        self.assertEqual(state["todos"]["T-2"]["status"], "cancelled")
+        self.assertEqual(state["todos"]["T-3"]["status"], "done")
+
+    def test_cancel_missing_skips_items_completed_before_confirm(self):
+        state, items = self._state_with_two()
+        _, draft = preview_and_apply(state, "m1", "会议", items[:1])
+        store.update_todo(state, "T-2", status="done")
+        result = store.apply_draft(state, draft, cancel_missing=True)
+        self.assertEqual(result["cancelled"], [])
+        self.assertEqual(result["missing"], [])
+        self.assertEqual(state["todos"]["T-2"]["status"], "done")
+
+
+class DoneNeverReopensTest(unittest.TestCase):
+    def _done_state(self):
+        state = store.new_state()
+        items = make_items(
+            {"title": "任务一", "owner": "张三", "due_date": "2026-12-20"},
+            {"title": "任务二", "owner": "李四", "due_date": "2026-12-21"},
+        )
+        _, draft = preview_and_apply(state, "m1", "会议", items)
+        store.apply_draft(state, draft)
+        store.update_todo(state, "T-1", status="done")
+        return state, items
+
+    def test_open_items_never_reopen_done_todos(self):
+        state, items = self._done_state()
+        changes = store.compute_changes(state, "m1", items)
+        self.assertEqual(changes["updated"], [])
+        self.assertEqual(changes["new"], [])
+        self.assertEqual(sorted(e["todo_id"] for e in changes["unchanged"]), ["T-1", "T-2"])
+        self.assertFalse(store.needs_draft(changes))
+
+    def test_done_todo_missing_from_revision_stays_done_and_unlisted(self):
+        state, items = self._done_state()
+        revised = items[1:]
+        changes = store.compute_changes(state, "m1", revised)
+        self.assertEqual(changes["missing"], [])  # only T-2 is open; T-1 is done
+        self.assertFalse(store.needs_draft(changes))
+        self.assertEqual(state["todos"]["T-1"]["status"], "done")
+
+    def test_done_todo_fields_update_but_status_stays_done(self):
+        state, items = self._done_state()
+        revised = make_items(
+            {"title": "任务一", "owner": "张三", "due_date": "2026-12-28"},
+            {"title": "任务二", "owner": "李四", "due_date": "2026-12-21"},
+        )
+        changes = store.compute_changes(state, "m1", revised)
+        self.assertEqual(len(changes["updated"]), 1)
+        self.assertEqual(changes["updated"][0]["todo_id"], "T-1")
+        self.assertEqual(changes["updated"][0]["changes"], {"due_date": {"from": "2026-12-20", "to": "2026-12-28"}})
+        self.assertNotIn("status", changes["updated"][0]["changes"])
+
+
+class MeetingIdTest(unittest.TestCase):
+    def test_date_qualifies_derived_id(self):
+        a = store.meeting_id_from_title("产品周会", "2026-12-16")
+        b = store.meeting_id_from_title("产品周会", "2026-12-23")
+        self.assertNotEqual(a, b)
+        self.assertEqual(a, store.meeting_id_from_title("产品周会", "2026-12-16"))
+        self.assertNotEqual(a, store.meeting_id_from_title("产品周会"))
+        self.assertTrue(a.startswith("m-") and len(a) == 10)
+
+    def test_resolve_explicit_id_wins(self):
+        state = store.new_state()
+        self.assertEqual(store.resolve_meeting_id(state, "产品周会", "weekly-2026-12-16", "2026-12-16"), "weekly-2026-12-16")
+
+    def test_resolve_new_meetings_use_dated_ids(self):
+        state = store.new_state()
+        first = store.resolve_meeting_id(state, "产品周会", None, "2026-12-16")
+        self.assertEqual(first, store.meeting_id_from_title("产品周会", "2026-12-16"))
+        state["meetings"][first] = {"id": first, "date": "2026-12-16"}
+        next_week = store.resolve_meeting_id(state, "产品周会", None, "2026-12-23")
+        self.assertNotEqual(first, next_week)
+        self.assertEqual(next_week, store.meeting_id_from_title("产品周会", "2026-12-23"))
+        # Same title + same date stays on the same meeting.
+        self.assertEqual(store.resolve_meeting_id(state, "产品周会", None, "2026-12-16"), first)
+
+    def test_resolve_reuses_legacy_id_for_same_date_only(self):
+        state = store.new_state()
+        legacy = store.meeting_id_from_title("产品周会")
+        state["meetings"][legacy] = {"id": legacy, "date": "2026-12-16"}
+        # A revision of the legacy meeting keeps its id (no duplicate todos).
+        self.assertEqual(store.resolve_meeting_id(state, "产品周会", None, "2026-12-16"), legacy)
+        # A same-title meeting on another date is not merged into the legacy one.
+        other = store.resolve_meeting_id(state, "产品周会", None, "2026-12-23")
+        self.assertNotEqual(other, legacy)
+        self.assertEqual(other, store.meeting_id_from_title("产品周会", "2026-12-23"))
+
+    def test_resolve_legacy_without_stored_date_is_reused(self):
+        state = store.new_state()
+        legacy = store.meeting_id_from_title("产品周会")
+        state["meetings"][legacy] = {"id": legacy}
+        self.assertEqual(store.resolve_meeting_id(state, "产品周会", None, "2026-12-16"), legacy)
+
+    def test_resolve_without_date_falls_back_to_title_hash(self):
+        state = store.new_state()
+        self.assertEqual(store.resolve_meeting_id(state, "未命名会议", None, ""), store.meeting_id_from_title("未命名会议"))
+        self.assertEqual(store.resolve_meeting_id(state, "未命名会议"), store.meeting_id_from_title("未命名会议"))
+
+
+class CancelReportTest(unittest.TestCase):
+    def test_confirm_report_lists_cancelled_items(self):
+        result = {
+            "meeting_title": "产品周会", "draft_id": "D-2",
+            "new": [], "updated": [],
+            "cancelled": [{"todo_id": "T-3", "title": "更新部署文档", "changes": {"status": {"from": "open", "to": "cancelled"}}}],
+            "unchanged": [{"todo_id": "T-1", "title": "完成登录页联调"}],
+            "missing": [], "total_open": 2,
+        }
+        text = exporters.render_confirm_report(result)
+        self.assertIn("新增 0 条｜更新 0 条｜取消 1 条｜无变化 1 条｜未出现保留 0 条", text)
+        self.assertIn("### 已取消的待办（本次纪要未出现，经确认取消）", text)
+        self.assertIn("T-3「更新部署文档」", text)
+        self.assertIn("当前待处理待办共 2 条", text)
+
+    def test_preview_report_mentions_cancel_option(self):
+        changes = {
+            "new": [], "updated": [],
+            "unchanged": [{"todo_id": "T-1", "title": "任务一"}],
+            "missing": [{"todo_id": "T-2", "title": "任务二"}],
+        }
+        text = exporters.render_preview_report("会议", "m1", "2026-12-16", "rules", 1, changes, "D-2")
+        self.assertIn("本次纪要未出现（默认保留，可确认取消）（1）", text)
+        self.assertIn("cancel_missing", text)
+
+    def test_history_report_shows_cancelled_count(self):
+        state = store.new_state()
+        store.append_audit(
+            state, "sync_applied", meeting_id="m1", meeting_title="会议", draft_id="D-2",
+            new=0, updated=0, cancelled=2, unchanged=1, missing_kept=0,
+        )
+        text = exporters.render_history_report(state)
+        self.assertIn("取消 2", text)
 
 
 if __name__ == "__main__":

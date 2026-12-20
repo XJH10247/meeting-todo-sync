@@ -95,7 +95,7 @@
       syncIntro: "粘贴会议纪要，自动提取待办并与现有待办比对。生成预览后不会写入任何数据，确认后才会同步。",
       meetingTitlePh: "会议标题（可选，默认取纪要中的一级标题）",
       meetingDatePh: "会议日期（用于解析“下周三”“明天”，可留空）",
-      meetingIdPh: "会议编号（可选；同一会议的不同版本请保持一致，留空按标题自动生成）",
+      meetingIdPh: "会议编号（可选；同一会议的不同版本请保持一致，留空按标题+会议日期自动生成）",
       notesPh: "在这里粘贴会议纪要…\n\n支持：Markdown 表格（事项 | 负责人 | 截止时间 | 优先级）、\n- [ ] 复选框清单、“负责人：张三”、张三负责……截止 12月25日、\n以及“标题 - 负责人 - 日期”分段写法。",
       fillSample: "填入示例纪要",
       sampleTitle: "产品周会",
@@ -108,6 +108,7 @@
       pendingMeta: "会议：{meeting} · 草稿 {id} · {time}",
       extractorRules: "规则解析",
       extractorModel: "模型解析",
+      cancelMissingLabel: "同时取消本次纪要中未出现的 {n} 条待办（默认保留）",
       confirmSync: "确认同步",
       discardDraft: "丢弃草稿",
       discardConfirm: "确定丢弃这份草稿吗？待办库不会发生变化。",
@@ -132,6 +133,7 @@
       auditUpdated: "更新 {n}",
       auditUnchanged: "无变化 {n}",
       auditMissing: "未出现保留 {n}",
+      auditCancelled: "取消 {n}",
       resetBtn: "清空当前工作区数据",
       resetHint: "演示或复现案例前可先清空本工作区的待办、草稿与同步记录；此操作不可恢复。",
       resetConfirmTitle: "清空当前工作区的全部待办数据？",
@@ -196,7 +198,7 @@
       syncIntro: "Paste meeting notes to extract action items and diff them against existing todos. Nothing is written until you confirm the preview.",
       meetingTitlePh: "Meeting title (optional; defaults to the first heading)",
       meetingDatePh: "Meeting date (resolves “next Friday”, “tomorrow”; optional)",
-      meetingIdPh: "Meeting id (optional; keep it stable across revisions; derived from the title when empty)",
+      meetingIdPh: "Meeting id (optional; keep it stable across revisions; derived from the title + meeting date when empty)",
       notesPh: "Paste meeting notes here…\n\nSupports: Markdown tables (Item | Owner | Due | Priority),\n- [ ] checklists, “Owner: Alice”, “Alice to … by 2026-12-25”,\nand “title - owner - date” segments.",
       fillSample: "Fill sample notes",
       sampleTitle: "Weekly sync",
@@ -209,6 +211,7 @@
       pendingMeta: "Meeting: {meeting} · Draft {id} · {time}",
       extractorRules: "rules",
       extractorModel: "model",
+      cancelMissingLabel: "Also cancel {n} todo(s) missing from this revision (kept by default)",
       confirmSync: "Confirm sync",
       discardDraft: "Discard draft",
       discardConfirm: "Discard this draft? The todo store will not change.",
@@ -233,6 +236,7 @@
       auditUpdated: "updated {n}",
       auditUnchanged: "unchanged {n}",
       auditMissing: "missing kept {n}",
+      auditCancelled: "cancelled {n}",
       resetBtn: "Clear workspace data",
       resetHint: "Reset todos, drafts and history for this workspace before a demo or a reproducible case. This cannot be undone.",
       resetConfirmTitle: "Clear all meeting-todo data in this workspace?",
@@ -792,9 +796,10 @@
       var label = entry.action === "sync_applied" ? t("auditSync") : entry.action === "todo_updated" ? t("auditUpdate") : entry.action === "draft_discarded" ? t("auditDiscard") : entry.action;
       var detail = "";
       if (entry.action === "sync_applied") {
-        detail = "「" + (entry.meeting_title || entry.meeting_id || "") + "」（" + (entry.draft_id || "") + "）· " +
-          t("auditNew", { n: entry["new"] || 0 }) + " · " + t("auditUpdated", { n: entry.updated || 0 }) + " · " +
-          t("auditUnchanged", { n: entry.unchanged || 0 }) + " · " + t("auditMissing", { n: entry.missing_kept || 0 });
+        var auditParts = [t("auditNew", { n: entry["new"] || 0 }), t("auditUpdated", { n: entry.updated || 0 })];
+        if (entry.cancelled) auditParts.push(t("auditCancelled", { n: entry.cancelled }));
+        auditParts.push(t("auditUnchanged", { n: entry.unchanged || 0 }), t("auditMissing", { n: entry.missing_kept || 0 }));
+        detail = "「" + (entry.meeting_title || entry.meeting_id || "") + "」（" + (entry.draft_id || "") + "）· " + auditParts.join(" · ");
       } else if (entry.action === "todo_updated") {
         var parts = [];
         var changes = entry.changes || {};
@@ -989,6 +994,8 @@
     var busy = busyState[0], setBusy = busyState[1];
     var reportState = React.useState(null);
     var report = reportState[0], setReport = reportState[1];
+    var cancelMissingState = React.useState(false);
+    var cancelMissing = cancelMissingState[0], setCancelMissing = cancelMissingState[1];
 
     var load = React.useCallback(function () {
       setLoading(true);
@@ -1049,9 +1056,9 @@
         .then(function () { setBusy(""); });
     }
 
-    function confirmDraft(draftId) {
+    function confirmDraft(draftId, alsoCancelMissing) {
       setBusy("confirm");
-      apiFetch("/confirm", { method: "POST", body: { draft_id: draftId || undefined } })
+      apiFetch("/confirm", { method: "POST", body: { draft_id: draftId || undefined, cancel_missing: !!alsoCancelMissing } })
         .then(function (res) {
           if (message) message.success(t("confirmed"));
           setReport({ type: "success", text: res.report, hint: t("sampleConfirmedHint") });
@@ -1080,6 +1087,8 @@
     }
 
     var pendingDraft = data && data.pending_draft ? data.pending_draft : null;
+    var pendingDraftId = pendingDraft ? pendingDraft.id : "";
+    React.useEffect(function () { setCancelMissing(false); }, [pendingDraftId]);
     var stats = (data && data.stats) || { open: 0, done: 0, overdue: 0, due_soon: 0, total: 0 };
     var allTodos = (data && data.todos) || [];
 
@@ -1295,6 +1304,7 @@
 
     // ---- sync tab
     var draftForDiff = pendingDraft;
+    var draftMissing = (draftForDiff && draftForDiff.changes_preview && draftForDiff.changes_preview.missing) || [];
     var syncTab = h(
       "div",
       null,
@@ -1397,7 +1407,14 @@
               ),
               h(
                 "div",
-                { style: { display: "flex", gap: 8 } },
+                { style: { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" } },
+                draftMissing.length
+                  ? h(
+                      Checkbox,
+                      { checked: cancelMissing, onChange: function (event) { setCancelMissing(event.target.checked); } },
+                      t("cancelMissingLabel", { n: draftMissing.length }),
+                    )
+                  : null,
                 h(
                   Popconfirm,
                   { title: t("discardConfirm"), onConfirm: function () { discardDraft(draftForDiff.id); } },
@@ -1405,7 +1422,7 @@
                 ),
                 h(
                   Button,
-                  { type: "primary", loading: busy === "confirm", onClick: function () { confirmDraft(draftForDiff.id); } },
+                  { type: "primary", loading: busy === "confirm", onClick: function () { confirmDraft(draftForDiff.id, cancelMissing); } },
                   t("confirmSync"),
                 ),
               ),

@@ -77,15 +77,50 @@ def norm_title(text: str) -> str:
     return re.sub(r"[\W_]+", "", value)
 
 
-def meeting_id_from_title(title: str) -> str:
-    digest = hashlib.sha1(norm_title(title or "未命名会议").encode("utf-8")).hexdigest()[:8]
+def meeting_id_from_title(title: str, meeting_date: str = "") -> str:
+    """Derived meeting id: normalised title, plus the meeting date when known.
+
+    The date keeps recurring same-title meetings (e.g. a weekly "产品周会")
+    apart, while revisions of one meeting share title and date and therefore
+    map to the same id.
+    """
+    base = norm_title(title or "未命名会议")
+    if meeting_date:
+        base = f"{base}@{meeting_date}"
+    digest = hashlib.sha1(base.encode("utf-8")).hexdigest()[:8]
     return f"m-{digest}"
 
 
-def derive_meeting_id(title: str, explicit: str | None = None) -> str:
+def derive_meeting_id(title: str, explicit: str | None = None, meeting_date: str = "") -> str:
     if explicit and explicit.strip():
         return explicit.strip()
-    return meeting_id_from_title(title)
+    return meeting_id_from_title(title, meeting_date)
+
+
+def resolve_meeting_id(
+    state: dict,
+    title: str,
+    explicit: str | None = None,
+    meeting_date: str = "",
+) -> str:
+    """Explicit id wins; otherwise derive from title + date with a legacy fallback.
+
+    Meetings stored by older versions used the title-only hash. That legacy id
+    is reused for the same meeting (same or unknown date) so existing data is
+    not duplicated, but a same-title meeting on a different date gets the new
+    date-qualified id instead of being merged.
+    """
+    if explicit and explicit.strip():
+        return explicit.strip()
+    dated = meeting_id_from_title(title, meeting_date)
+    if dated in state["meetings"]:
+        return dated
+    legacy = meeting_id_from_title(title)
+    if legacy in state["meetings"]:
+        stored_date = str(state["meetings"][legacy].get("date") or "")
+        if not meeting_date or not stored_date or stored_date == meeting_date:
+            return legacy
+    return dated
 
 
 def source_hash(notes: str) -> str:
@@ -265,6 +300,11 @@ def has_changes(changes: dict) -> bool:
     return bool(changes.get("new") or changes.get("updated"))
 
 
+def needs_draft(changes: dict) -> bool:
+    """A draft is staged for new/updated items, or when missing items could be cancelled."""
+    return bool(changes.get("new") or changes.get("updated") or changes.get("missing"))
+
+
 def append_audit(state: dict, action: str, **fields) -> dict:
     state["audit_seq"] = int(state.get("audit_seq") or 0) + 1
     entry = {"seq": state["audit_seq"], "at": now_iso(), "action": action}
@@ -344,8 +384,12 @@ def discard_draft(state: dict, draft: dict) -> None:
     )
 
 
-def apply_draft(state: dict, draft: dict) -> dict:
-    """Apply a pending draft to ``state`` (mutates state). Returns the result."""
+def apply_draft(state: dict, draft: dict, *, cancel_missing: bool = False) -> dict:
+    """Apply a pending draft to ``state`` (mutates state). Returns the result.
+
+    Missing items are kept by default; ``cancel_missing=True`` marks them as
+    cancelled instead (the user explicitly confirmed they were dropped).
+    """
     status = draft.get("status")
     if status == "applied":
         return draft.get("result") or {}
@@ -362,8 +406,9 @@ def apply_draft(state: dict, draft: dict) -> dict:
         "applied_at": now,
         "new": [],
         "updated": [],
+        "cancelled": [],
         "unchanged": changes["unchanged"],
-        "missing": changes["missing"],
+        "missing": [],
     }
 
     for item in changes["new"]:
@@ -417,6 +462,31 @@ def apply_draft(state: dict, draft: dict) -> dict:
             },
         )
 
+    if cancel_missing:
+        for entry in changes["missing"]:
+            todo = state["todos"].get(entry["todo_id"])
+            if todo is None or todo.get("status") != "open":
+                continue
+            change = {"status": {"from": "open", "to": "cancelled"}}
+            todo["status"] = "cancelled"
+            todo["updated_at"] = now
+            todo.setdefault("history", []).append(
+                {
+                    "at": now,
+                    "event": "updated",
+                    "draft_id": draft["id"],
+                    "changes": copy.deepcopy(change),
+                    "note": "本次纪要未出现，经确认取消",
+                },
+            )
+            result["cancelled"].append(
+                {"todo_id": todo["id"], "title": todo["title"], "changes": change},
+            )
+    cancelled_ids = {entry["todo_id"] for entry in result["cancelled"]}
+    result["missing"] = [
+        entry for entry in changes["missing"] if entry["todo_id"] not in cancelled_ids
+    ]
+
     meeting = state["meetings"].setdefault(
         meeting_id,
         {"id": meeting_id, "created_at": now, "revision": 0},
@@ -437,6 +507,7 @@ def apply_draft(state: dict, draft: dict) -> dict:
         draft_id=draft["id"],
         new=len(result["new"]),
         updated=len(result["updated"]),
+        cancelled=len(result["cancelled"]),
         unchanged=len(result["unchanged"]),
         missing_kept=len(result["missing"]),
     )
